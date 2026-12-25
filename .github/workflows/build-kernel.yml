@@ -1,0 +1,67 @@
+name: Build MT6765 Kernel
+
+on:
+  workflow_dispatch: # Jalankan manual lewat tombol di tab Actions
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout Kernel Source
+        uses: actions/checkout@v4
+        with:
+          depth: 1
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache curl flex git \
+            gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev \
+            lib32z1-dev libelf-dev liblz4-tool libncurses5 libncurses5-dev \
+            libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush \
+            rsync schedtool squashfs-tools xsltproc zip zlib1g-dev \
+            python2 python-is-python3 device-tree-compiler
+
+      - name: Download Toolchain (Clang + GCC)
+        run: |
+          mkdir -p toolchain
+          cd toolchain
+          # Download AOSP Clang (cocok untuk kernel 4.19 Android 11)
+          git clone --depth=1 https://gitlab.com clang
+          # Download GCC 4.9 64-bit & 32-bit (wajib untuk MTK 4.19)
+          git clone --depth=1 https://github.com gcc64
+          git clone --depth=1 https://github.com gcc32
+
+      - name: Configure Defconfig & Enable KALLSYMS_ALL
+        run: |
+          echo "CONFIG_KALLSYMS=y" >> arch/arm64/configs/k65v1_64_bsp_defconfig
+          echo "CONFIG_KALLSYMS_ALL=y" >> arch/arm64/configs/k65v1_64_bsp_defconfig
+          make O=out ARCH=arm64 k65v1_64_bsp_defconfig
+          # Memastikan CONFIG_KALLSYMS_ALL tidak terhapus oleh olddefconfig
+          scripts/config --file out/.config --enable KALLSYMS --enable KALLSYMS_ALL
+          make O=out ARCH=arm64 olddefconfig
+          grep "CONFIG_KALLSYMS" out/.config
+
+      - name: Compile Kernel
+        run: |
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export PATH="$PWD/toolchain/clang/bin:$PWD/toolchain/gcc64/bin:$PWD/toolchain/gcc32/bin:$PATH"
+          
+          make -j$(nproc) O=out \
+            ARCH=arm64 \
+            CC=clang \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-android- \
+            CROSS_COMPILE_ARM32=arm-linux-androideabi-
+
+      - name: Upload Kernel Output (Image.gz)
+        uses: actions/upload-artifact@v4
+        with:
+          name: MT6765-Kernel-Image
+          path: |
+            out/arch/arm64/boot/Image.gz
+            out/arch/arm64/boot/Image.gz-dtb
+            out/.config
+          if-no-files-found: warn
